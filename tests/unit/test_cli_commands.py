@@ -68,6 +68,10 @@ def test_doctor_command_json(monkeypatch: pytest.MonkeyPatch) -> None:
     nb = json.loads(nb_raw)
     assert nb["nbformat"] == 4
     assert "OLLAMA_MODELS" in nb_raw
+    assert "/content/drive/MyDrive/cinecut/repo" in nb_raw
+    assert "GIT_REF" in nb_raw
+    assert "SYNC_FROM_GITHUB" in nb_raw
+    assert "agy remote-control" in nb_raw
     assert "gemma4:12b" in nb_raw
     assert "gemma4:26b" in nb_raw
     assert "gemma4:31b" in nb_raw

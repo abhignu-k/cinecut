@@ -104,7 +104,7 @@ cinecut edit \
 
 ### 2. Offline / Zero-Quota Gemma 4 (`--engine gemma` Local or Google Colab GPU)
 
-Run locally via Ollama, or use [**`notebooks/cinecut_colab.ipynb`**](https://colab.research.google.com/github/abhignu-k/cinecut/blob/main/notebooks/cinecut_colab.ipynb) on a free/Pro Google Colab GPU with model weights persisted once in Google Drive (`MyDrive/cinecut/ollama_models`):
+Run locally via Ollama, or use [**`notebooks/cinecut_colab.ipynb`**](https://colab.research.google.com/github/abhignu-k/cinecut/blob/main/notebooks/cinecut_colab.ipynb) on a free/Pro Google Colab GPU with model weights (`MyDrive/cinecut/ollama_models`), an editable clone (`MyDrive/cinecut/repo`, `GIT_REF`/`SYNC_FROM_GITHUB`), and outputs persisted in Google Drive — plus a 1-cell `agy remote-control` bridge to control the Colab GPU directly from **`antigravity.google.com`** on your phone:
 
 | Colab GPU | VRAM | Recommended `--local-model` | Mode |
 | :--- | :--- | :--- | :--- |
