@@ -13,12 +13,17 @@ from cinecut.schemas import (
     EffectType,
     FramingMode,
     GradePreset,
+    HitSfxEvent,
+    HitSfxKind,
     NarrativeRole,
     RationalFPS,
     SectionLabel,
     ShotCatalog,
     ShotMetadata,
     SongSection,
+    TextOverlay,
+    TextOverlayPosition,
+    TextOverlayStyle,
     TimelineClip,
     TimelineClipDraft,
     TransitionType,
@@ -264,6 +269,94 @@ def _append_tail_clips(
         cur_dst = dst_end
 
 
+def _resolve_text_overlays(
+    draft: EditTimelineDraft,
+    audio_dur: int,
+    *,
+    enable_text_overlays: bool,
+    hook_title_override: str | None,
+) -> list[TextOverlay]:
+    """Clamp, deduplicate, and cap situational text overlays cleanly."""
+    if not enable_text_overlays and not hook_title_override:
+        return []
+    raw_overlays = list(draft.text_overlays)
+    if not raw_overlays and draft.script is not None:
+        raw_overlays = list(draft.script.text_overlays)
+
+    if hook_title_override and hook_title_override.strip():
+        override = TextOverlay(
+            text=hook_title_override.strip()[:40],
+            dst_start_ms=150 if audio_dur > 1000 else 0,
+            dst_end_ms=min(audio_dur, 1950),
+            style=TextOverlayStyle.HOOK,
+            position=TextOverlayPosition.LOWER_THIRD,
+        )
+        raw_overlays = [
+            override,
+            *[ov for ov in raw_overlays if ov.style != TextOverlayStyle.HOOK],
+        ]
+
+    resolved: list[TextOverlay] = []
+    for ov in sorted(raw_overlays, key=lambda item: item.dst_start_ms):
+        s_ms = max(0, min(ov.dst_start_ms, max(0, audio_dur - 600)))
+        e_ms = min(audio_dur, max(s_ms + 600, ov.dst_end_ms))
+        if e_ms <= s_ms or e_ms - s_ms < 400:
+            continue
+        if resolved and s_ms < resolved[-1].dst_end_ms:
+            continue
+        resolved.append(
+            ov.model_copy(update={"dst_start_ms": s_ms, "dst_end_ms": e_ms})
+        )
+        if len(resolved) >= 3:
+            break
+    return resolved
+
+
+def _plan_hit_events(
+    solved_clips: list[TimelineClip],
+    win_sections: list[SongSection],
+    *,
+    enable_sfx_hits: bool,
+) -> list[HitSfxEvent]:
+    """Schedule procedural riser, drop impact, and transition whoosh cues."""
+    if not enable_sfx_hits:
+        return []
+    events: list[HitSfxEvent] = []
+    drop_times: list[int] = []
+    for sec in win_sections:
+        if sec.label == SectionLabel.DROP and sec.start_ms >= 600:
+            riser_ms = max(0, sec.start_ms - 1400)
+            events.append(
+                HitSfxEvent(kind=HitSfxKind.RISER, dst_ms=riser_ms, gain=0.4)
+            )
+            events.append(
+                HitSfxEvent(
+                    kind=HitSfxKind.DROP_IMPACT, dst_ms=sec.start_ms, gain=0.6
+                )
+            )
+            drop_times.append(sec.start_ms)
+
+    last_whoosh = -1000
+    for clip in solved_clips:
+        if clip.dst_start_ms <= 0:
+            continue
+        is_accent = clip.transition == TransitionType.FLASH or clip.effect in (
+            EffectType.ZOOM_PUNCH,
+            EffectType.ASPECT_EXPAND,
+        )
+        if not is_accent:
+            continue
+        near_drop = any(abs(clip.dst_start_ms - dt) < 400 for dt in drop_times)
+        if near_drop or (clip.dst_start_ms - last_whoosh) < 800:
+            continue
+        whoosh_ms = max(0, clip.dst_start_ms - 140)
+        events.append(
+            HitSfxEvent(kind=HitSfxKind.WHOOSH, dst_ms=whoosh_ms, gain=0.35)
+        )
+        last_whoosh = clip.dst_start_ms
+    return events
+
+
 def solve_timeline(
     draft: EditTimelineDraft,
     audio: AudioAnalysis,
@@ -281,6 +374,9 @@ def solve_timeline(
     sfx_mix: float | Literal["auto"] = "auto",
     beat_snap_tolerance_ms: int = 60,
     min_clip_ms: int = 250,
+    enable_sfx_hits: bool = True,
+    enable_text_overlays: bool = True,
+    hook_title_override: str | None = None,
 ) -> EditTimeline:
     """Repair and validate an AI `EditTimelineDraft` into `EditTimeline`.
 
@@ -300,6 +396,9 @@ def solve_timeline(
         sfx_mix: `"auto"` (AI per-clip gating) or fixed mix gain `[0.0, 1.0]`.
         beat_snap_tolerance_ms: Max distance to snap cut points to beats.
         min_clip_ms: Minimum allowed destination clip duration (>= 250).
+        enable_sfx_hits: Schedule procedural riser/drop/whoosh cues.
+        enable_text_overlays: Allow situational AI text overlays.
+        hook_title_override: Optional override text for opening hook.
 
     Returns:
         Strictly validated `EditTimeline`.
@@ -413,6 +512,15 @@ def solve_timeline(
             clip_draft, shot, dst_dur
         )
         c_start, c_end = _interpolate_crop_pan(shot, src_start, src_end)
+        clip_framing = (
+            None
+            if clip_draft.framing is None
+            else (
+                resolved_framing
+                if clip_draft.framing == FramingMode.AUTO
+                else clip_draft.framing
+            )
+        )
         solved_clips.append(
             TimelineClip(
                 shot_id=shot.shot_id,
@@ -421,6 +529,7 @@ def solve_timeline(
                 dst_start_ms=cur_dst,
                 dst_end_ms=dst_end,
                 speed=exact_speed,
+                framing=clip_framing,
                 crop_x_norm=c_start,
                 crop_x_end_norm=c_end,
                 transition=clip_draft.transition,
@@ -463,6 +572,16 @@ def solve_timeline(
         else None
     )
 
+    text_overlays = _resolve_text_overlays(
+        draft,
+        audio_dur,
+        enable_text_overlays=enable_text_overlays,
+        hook_title_override=hook_title_override,
+    )
+    hit_events = _plan_hit_events(
+        solved_clips, win_sections, enable_sfx_hits=enable_sfx_hits
+    )
+
     return EditTimeline(
         source_video_path=str(source_video_path),
         render_video_path=str(render_video_path),
@@ -475,6 +594,8 @@ def solve_timeline(
         grade=resolved_grade,
         sfx_audio_path=resolved_sfx_path,
         sfx_mix=max_sfx_gain,
+        hit_events=hit_events,
+        text_overlays=text_overlays,
         audio_start_ms=audio.selected_window_start_ms,
         audio_duration_ms=audio_dur,
         script=draft.script,

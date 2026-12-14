@@ -25,6 +25,8 @@ class FramingMode(StrEnum):
     BLUR = "blur"
     CINEMA = "cinema"
     CROP = "crop"
+    VERTICAL_STRIP = "vertical_strip"
+    SCOPE_239 = "scope_239"
 
 
 class AspectPreset(StrEnum):
@@ -160,10 +162,59 @@ def resolve_dimensions(
 
 
 class EffectType(StrEnum):
-    """Per-clip kinetic post-processing effects supported in v0.1."""
+    """Per-clip kinetic post-processing effects."""
 
     NONE = "none"
     ZOOM_PUNCH = "zoom_punch"
+    ASPECT_EXPAND = "aspect_expand"
+
+
+class TextOverlayStyle(StrEnum):
+    """Visual styling preset for situational on-screen words."""
+
+    HOOK = "hook"
+    CALLOUT = "callout"
+    PUNCH = "punch"
+
+
+class TextOverlayPosition(StrEnum):
+    """Vertical placement preset for on-screen text overlays."""
+
+    UPPER = "upper"
+    CENTER = "center"
+    LOWER_THIRD = "lower_third"
+
+
+class TextOverlay(BaseModel):
+    """Situational kinetic text callout anchored to destination timeline."""
+
+    text: str = Field(min_length=1, max_length=40)
+    dst_start_ms: int = Field(ge=0)
+    dst_end_ms: int = Field(ge=1)
+    style: TextOverlayStyle = TextOverlayStyle.CALLOUT
+    position: TextOverlayPosition = TextOverlayPosition.LOWER_THIRD
+
+    @model_validator(mode="after")
+    def _validate_span(self) -> TextOverlay:
+        if self.dst_end_ms <= self.dst_start_ms:
+            raise ValueError("TextOverlay dst_end_ms must exceed dst_start_ms.")
+        return self
+
+
+class HitSfxKind(StrEnum):
+    """Procedural transition/drop hit SFX categories."""
+
+    RISER = "riser"
+    DROP_IMPACT = "drop_impact"
+    WHOOSH = "whoosh"
+
+
+class HitSfxEvent(BaseModel):
+    """Sample-accurate hit SFX cue placed on destination timeline."""
+
+    kind: HitSfxKind
+    dst_ms: int = Field(ge=0)
+    gain: float = Field(default=0.45, ge=0.0, le=1.0)
 
 
 class NarrativeRole(StrEnum):
@@ -196,6 +247,7 @@ class EditScript(BaseModel):
     arc_summary: str = Field(min_length=1)
     recommended_aspect: AspectPreset = AspectPreset.AUTO
     recommended_grade: GradePreset = GradePreset.MOODY
+    text_overlays: list[TextOverlay] = Field(default_factory=list)
     beats: list[ScriptBeat] = Field(min_length=1)
 
 
@@ -209,6 +261,7 @@ class TimelineClipDraft(BaseModel):
     dst_start_ms: int = Field(ge=0)
     dst_end_ms: int = Field(ge=1)
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    framing: FramingMode | None = None
     transition: TransitionType = TransitionType.CUT
     effect: EffectType = EffectType.NONE
     narrative_role: NarrativeRole = NarrativeRole.SETUP
@@ -223,6 +276,7 @@ class EditTimelineDraft(BaseModel):
     clips: list[TimelineClipDraft] = Field(min_length=1)
     recommended_grade: GradePreset = GradePreset.MOODY
     recommended_sfx_mix: float = Field(default=0.0, ge=0.0, le=0.5)
+    text_overlays: list[TextOverlay] = Field(default_factory=list)
 
 
 class TimelineClip(BaseModel):
@@ -234,6 +288,7 @@ class TimelineClip(BaseModel):
     dst_start_ms: int = Field(ge=0)
     dst_end_ms: int = Field(ge=1)
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    framing: FramingMode | None = None
     crop_x_norm: float = Field(default=0.5, ge=0.0, le=1.0)
     crop_x_end_norm: float | None = Field(default=None, ge=0.0, le=1.0)
     transition: TransitionType = TransitionType.CUT
@@ -275,6 +330,9 @@ class EditTimeline(BaseModel):
     grade: GradePreset = GradePreset.MOODY
     sfx_audio_path: str | None = None
     sfx_mix: float = Field(default=0.0, ge=0.0, le=1.0)
+    hit_sfx_path: str | None = None
+    hit_events: list[HitSfxEvent] = Field(default_factory=list)
+    text_overlays: list[TextOverlay] = Field(default_factory=list)
     audio_start_ms: int = Field(ge=0)
     audio_duration_ms: int = Field(gt=0)
     script: EditScript | None = None
@@ -285,6 +343,10 @@ class EditTimeline(BaseModel):
         if self.framing == FramingMode.AUTO:
             raise ValueError(
                 "EditTimeline.framing must be resolved to a concrete mode."
+            )
+        if any(clip.framing == FramingMode.AUTO for clip in self.clips):
+            raise ValueError(
+                "TimelineClip.framing cannot remain unresolved 'auto'."
             )
         if self.grade == GradePreset.AUTO:
             raise ValueError(

@@ -8,13 +8,13 @@ This file is automatically loaded by Antigravity CLI (`agy`), Antigravity Remote
 
 ### Repository Layout
 
-- `src/cinecut/cli.py`: Typer CLI (`cinecut doctor`, `cinecut recommend`, `cinecut script`, `cinecut analyze`, `cinecut plan`, `cinecut edit`).
-- `src/cinecut/ingest/`: `ffprobe` metadata, VFR/rotation/SAR → CFR proxy normalization, 48 kHz WAV audio prep, `yt-dlp` download/search (`ytsearch1:...`).
-- `src/cinecut/audio/`: `librosa` beat/downbeat/section analysis, chorus-aware windowing, optional Demucs `--stems` separation.
-- `src/cinecut/vision/`: PySceneDetect shot detection, OpenCV motion/sharpness/`crop_x_norm` scoring, letterbox stripping, 48-shot contact-sheet keyframes.
-- `src/cinecut/ai/`: `GeminiBackend`, `GemmaBackend` (Ollama multimodal + `--allow-remote-gemma` HTTPS support, `num_ctx=16384`), `MockBackend`, and Scriptwriter → Director prompts.
-- `src/cinecut/planner/`: Beat snapping, frame-grid alignment, speed/duration clamping, deterministic timeline validation.
-- `src/cinecut/compositor/` & `src/cinecut/export/`: FFmpeg `-filter_complex_script` renderer (dynamic subject pan crop, color grading, selective SFX mix, `--videotoolbox`) and `.otio` exporter.
+- `src/cinecut/cli.py`: Typer CLI (`cinecut doctor`, `cinecut recommend`, `cinecut script`, `cinecut analyze`, `cinecut plan`, `cinecut edit`). Note `--gemini-model` defaults to `gemini-3.8-flash` unless overridden (e.g. `gemini-4-hydrogen`).
+- `src/cinecut/ingest/`: `ffprobe` metadata, VFR/rotation/SAR → CFR proxy normalization, 48 kHz WAV audio prep, `yt-dlp` download + `ytsearch5` video candidate triage (`source_meta.json`).
+- `src/cinecut/audio/`: `librosa` beat/downbeat/section analysis, chorus-aware windowing, optional Demucs `--stems` separation, and `sfx_hits.py` procedural riser/drop-impact/whoosh WAV synthesis.
+- `src/cinecut/vision/`: Pre-dissection uncropped `scout.py` (`overview_sheet.jpg` -> `VideoBrief` + `focus_windows`), PySceneDetect shot detection, OpenCV motion/sharpness/`crop_x_norm` scoring, letterbox stripping, keyframe contact sheets.
+- `src/cinecut/ai/`: `GeminiBackend`, `GemmaBackend` (Ollama multimodal + `--allow-remote-gemma` HTTPS support, `num_ctx=16384`), `MockBackend`, `VideoBrief` + Scriptwriter → Director prompts with 1:1 thumbnail-to-shot alignment (`64` Gemini / `48` Gemma).
+- `src/cinecut/planner/`: Beat snapping, frame-grid alignment, speed/duration clamping, per-clip framing propagation, text overlay & hit SFX scheduling, deterministic timeline validation.
+- `src/cinecut/compositor/` & `src/cinecut/export/`: FFmpeg `-filter_complex_script` renderer (per-clip `crop`/`vertical_strip`/`scope_239`/`blur`/`cinema`, `aspect_expand` reveal bars, `drawtext` situational overlays, multi-bus `amix`, `--videotoolbox`) and `.otio` exporter (`HitSFX` track + beat/text markers).
 - `notebooks/cinecut_colab.ipynb`: Google Colab workflow with Drive-persisted Gemma 4 weights, editable Drive repo, and `agy remote-control` (`colab-gpu`).
 - `.agents/skills/cinecut-colab/SKILL.md`: Detailed Colab / Drive / Cloudflare tunnel runbook.
 - `docs/architecture.md` & `docs/schemas/`: Canonical architecture and JSON schemas.

@@ -61,6 +61,11 @@ def render_timeline(
             if timeline.has_active_sfx()
             else []
         ),
+        *(
+            ["-i", str(timeline.hit_sfx_path)]
+            if timeline.hit_sfx_path is not None
+            else []
+        ),
         "-filter_complex_script",
         str(ffscript),
         "-map",

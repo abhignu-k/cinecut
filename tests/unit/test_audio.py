@@ -5,11 +5,14 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from cinecut.audio.analyzer import analyze_audio
-from cinecut.audio.stems import extract_stem_curves
-from cinecut.audio.windowing import select_highlight_window
+from cinecut.audio import (
+    analyze_audio,
+    extract_stem_curves,
+    select_highlight_window,
+    synthesize_hit_sfx_track,
+)
 from cinecut.ingest.youtube import MissingExtraError
-from cinecut.schemas import SectionLabel, SongSection
+from cinecut.schemas import HitSfxEvent, HitSfxKind, SectionLabel, SongSection
 
 
 def _write_click_track(
@@ -157,3 +160,21 @@ def test_select_highlight_window_beats_and_groovy_drop(
     sf.write(str(groove_wav), sig, sr)
     analysis = analyze_audio(groove_wav, target_duration_ms=8000)
     assert any(s.label == SectionLabel.DROP for s in analysis.sections)
+
+
+def test_synthesize_hit_sfx_track_generates_stereo_wav(tmp_path: Path) -> None:
+    assert synthesize_hit_sfx_track([], 2000, tmp_path / "empty.wav") is None
+    out = synthesize_hit_sfx_track(
+        [
+            HitSfxEvent(kind=HitSfxKind.RISER, dst_ms=0, gain=0.4),
+            HitSfxEvent(kind=HitSfxKind.DROP_IMPACT, dst_ms=1200, gain=0.7),
+            HitSfxEvent(kind=HitSfxKind.WHOOSH, dst_ms=1800, gain=0.4),
+        ],
+        duration_ms=2500,
+        out_path=tmp_path / "hits.wav",
+    )
+    assert out is not None and out.exists()
+    data, sr = sf.read(str(out), dtype="float32")
+    assert sr == 48000
+    assert data.shape == (120000, 2)
+    assert float(np.max(np.abs(data))) <= 0.86

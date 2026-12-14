@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -10,7 +11,13 @@ from pathlib import Path
 import cv2
 
 from cinecut.ingest.prepare import compute_media_hash
-from cinecut.schemas import CropRect, RationalFPS, ShotCatalog, ShotMetadata
+from cinecut.schemas import (
+    CropRect,
+    RationalFPS,
+    ShotCatalog,
+    ShotMetadata,
+    VideoFocusWindow,
+)
 from cinecut.vision.detector import detect_shots
 from cinecut.vision.scoring import (
     _apply_crop_rect,
@@ -68,6 +75,25 @@ def extract_keyframes(
     return paths
 
 
+def _filter_spans_by_focus(
+    spans: list[tuple[int, int]],
+    focus_windows: list[VideoFocusWindow] | None,
+    pad_ms: int = 500,
+) -> list[tuple[int, int]]:
+    """Keep shots intersecting scout `focus_windows` (falls back if empty)."""
+    if not focus_windows:
+        return spans
+    focused = [
+        (s_ms, e_ms)
+        for s_ms, e_ms in spans
+        if any(
+            e_ms > max(0, w.start_ms - pad_ms) and s_ms < (w.end_ms + pad_ms)
+            for w in focus_windows
+        )
+    ]
+    return focused if focused else spans
+
+
 def index_video_shots(
     video_path: Path,
     video_fps: RationalFPS,
@@ -76,6 +102,7 @@ def index_video_shots(
     has_audio: bool = False,
     max_shot_ms: int = 12000,
     use_cache: bool = True,
+    focus_windows: list[VideoFocusWindow] | None = None,
 ) -> ShotCatalog:
     """Detect, score, and extract keyframes for all shots in a video.
 
@@ -86,13 +113,24 @@ def index_video_shots(
         has_audio: Whether the source video carries an audio stream.
         max_shot_ms: Maximum normalized shot duration in milliseconds.
         use_cache: Reuse cached `shots.json` if present.
+        focus_windows: Optional `VideoBrief` spans restricting dissection.
 
     Returns:
         Populated `ShotCatalog`.
     """
     media_key = compute_media_hash(video_path)
     media_cache = cache_dir / "media" / media_key
-    catalog_path = media_cache / "shots.json"
+    if focus_windows:
+        sig = hashlib.sha256(
+            json.dumps([(w.start_ms, w.end_ms) for w in focus_windows]).encode(
+                "utf-8"
+            )
+        ).hexdigest()[:10]
+        catalog_path = media_cache / f"shots_{sig}.json"
+        keyframes_dir = media_cache / f"keyframes_{sig}"
+    else:
+        catalog_path = media_cache / "shots.json"
+        keyframes_dir = media_cache / "keyframes"
     if use_cache and catalog_path.exists():
         cached = ShotCatalog.model_validate_json(
             catalog_path.read_text(encoding="utf-8")
@@ -102,12 +140,12 @@ def index_video_shots(
         return cached
 
     active_crop = detect_active_crop_rect(video_path)
-    spans = detect_shots(video_path, video_fps, max_shot_ms=max_shot_ms)
+    raw_spans = detect_shots(video_path, video_fps, max_shot_ms=max_shot_ms)
+    spans = _filter_spans_by_focus(raw_spans, focus_windows)
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError(f"Failed to open video for scoring: {video_path}")
 
-    keyframes_dir = media_cache / "keyframes"
     if not use_cache and keyframes_dir.exists():
         shutil.rmtree(keyframes_dir)
 

@@ -28,13 +28,14 @@ from cinecut.ai import (
     GemmaBackend,
     MockBackend,
 )
-from cinecut.audio import analyze_audio
+from cinecut.audio import analyze_audio, synthesize_hit_sfx_track
 from cinecut.compositor import CompositorError, render_timeline
 from cinecut.doctor import run_doctor
 from cinecut.export import export_otio
 from cinecut.ingest import (
     IngestError,
     MissingExtraError,
+    load_source_meta,
     prepare_audio,
     prepare_video,
     prepare_video_sfx,
@@ -49,12 +50,14 @@ from cinecut.schemas import (
     EditTimeline,
     EngineType,
     FramingMode,
+    FramingStrategy,
     GradePreset,
     RationalFPS,
     ShotCatalog,
+    VideoBrief,
     resolve_output_spec,
 )
-from cinecut.vision import index_video_shots
+from cinecut.vision import index_video_shots, scout_video
 
 app = typer.Typer(
     name="cinecut",
@@ -127,6 +130,8 @@ def _load_or_build_script(
     *,
     script_path: Path | None,
     two_pass: bool,
+    brief: VideoBrief | None = None,
+    subject: str | None = None,
 ) -> EditScript | None:
     """Load an explicit `--script` JSON or run Stage-1 scriptwriting."""
     if script_path is not None:
@@ -134,7 +139,9 @@ def _load_or_build_script(
             script_path.read_text(encoding="utf-8")
         )
     if two_pass:
-        return backend.generate_script(audio_analysis, catalog, vibe)
+        return backend.generate_script(
+            audio_analysis, catalog, vibe, brief=brief, subject=subject
+        )
     return None
 
 
@@ -663,6 +670,41 @@ def edit(
             "--two-pass", help="Split Scriptwriter and Director calls."
         ),
     ] = False,
+    subject: Annotated[
+        str | None,
+        typer.Option(
+            "--subject",
+            help="Optional focal subject lock (e.g. 'Kylian Mbappe').",
+        ),
+    ] = None,
+    allow_mismatch: Annotated[
+        bool,
+        typer.Option(
+            "--allow-mismatch",
+            help="Continue even if VideoBrief flags wrong source footage.",
+        ),
+    ] = False,
+    sfx_hits: Annotated[
+        bool,
+        typer.Option(
+            "--sfx-hits/--no-sfx-hits",
+            help="Synthesize risers, drop impacts, and transition whooshes.",
+        ),
+    ] = True,
+    text_overlays: Annotated[
+        bool,
+        typer.Option(
+            "--text-overlays/--no-text-overlays",
+            help="Enable situational AI text callouts.",
+        ),
+    ] = True,
+    hook_title: Annotated[
+        str | None,
+        typer.Option(
+            "--hook-title",
+            help="Override opening hook overlay text.",
+        ),
+    ] = None,
     json_out: Annotated[bool, typer.Option("--json")] = False,
     quiet: Annotated[bool, typer.Option("--quiet")] = False,
     verbose: Annotated[bool, typer.Option("--verbose")] = False,
@@ -680,10 +722,17 @@ def edit(
         transient=True,
         disable=quiet or json_out,
     ) as progress:
-        task_id = progress.add_task("Resolving media sources...", total=7)
+        task_id = progress.add_task("Resolving media sources...", total=8)
         try:
-            raw_video = resolve_media_source(video, cache_dir, kind="video")
+            raw_video = resolve_media_source(
+                video, cache_dir, kind="video", subject=subject, vibe=vibe
+            )
             raw_audio = resolve_media_source(audio, cache_dir, kind="audio")
+            source_meta = load_source_meta(raw_video)
+            src_title = str(source_meta.get("title") or "")
+            if src_title and not quiet and not json_out:
+                err_console.print(f"[dim][cinecut] Video: {src_title}[/dim]")
+
             progress.update(
                 task_id, advance=1, description="Preparing video & audio..."
             )
@@ -721,6 +770,55 @@ def edit(
                 full_audio=full_audio,
                 use_stems=stems,
             )
+        except (
+            FileNotFoundError,
+            IngestError,
+            MissingExtraError,
+        ) as exc:
+            progress.stop()
+            typer.echo(f"Ingest/analysis error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
+        try:
+            progress.update(
+                task_id,
+                advance=1,
+                description=f"Scouting whole video ({engine.value})...",
+            )
+            backend = _build_backend(
+                engine,
+                local_url,
+                local_model,
+                gemini_model,
+                allow_remote_gemma=allow_remote_gemma,
+            )
+            video_brief = scout_video(
+                render_video,
+                media_info.fps,
+                media_info.duration_ms,
+                cache_dir,
+                backend,
+                vibe=vibe,
+                source_title=src_title,
+                subject=subject,
+                use_cache=not no_cache,
+            )
+            if not quiet and not json_out:
+                err_console.print(
+                    f"[cyan][cinecut] Brief:[/cyan] {video_brief.summary}"
+                )
+            if not video_brief.matches_intent and not allow_mismatch:
+                progress.stop()
+                reason = video_brief.mismatch_reason or (
+                    "Source footage does not match requested subject/vibe."
+                )
+                typer.echo(
+                    f"Video mismatch ({src_title or raw_video.name}): {reason} "
+                    "Pass --allow-mismatch to override.",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+
             progress.update(
                 task_id,
                 advance=1,
@@ -732,6 +830,7 @@ def edit(
                 cache_dir,
                 has_audio=raw_info.has_audio,
                 use_cache=not no_cache,
+                focus_windows=video_brief.focus_windows or None,
             )
             src_w = (
                 catalog.active_crop.w
@@ -748,27 +847,11 @@ def edit(
                     f"[dim][cinecut] BPM={audio_analysis.bpm:.1f}, "
                     f"shots={len(catalog.shots)}, proxy={render_video}[/dim]"
                 )
-        except (
-            FileNotFoundError,
-            IngestError,
-            MissingExtraError,
-        ) as exc:
-            progress.stop()
-            typer.echo(f"Ingest/analysis error: {exc}", err=True)
-            raise typer.Exit(code=1) from exc
 
-        try:
             progress.update(
                 task_id,
                 advance=1,
                 description=f"Planning edit ({engine.value})...",
-            )
-            backend = _build_backend(
-                engine,
-                local_url,
-                local_model,
-                gemini_model,
-                allow_remote_gemma=allow_remote_gemma,
             )
             loaded_script = _load_or_build_script(
                 backend,
@@ -777,15 +860,30 @@ def edit(
                 vibe,
                 script_path=script_in,
                 two_pass=two_pass,
+                brief=video_brief,
+                subject=subject,
             )
             draft = backend.generate_draft(
-                audio_analysis, catalog, vibe, script=loaded_script
+                audio_analysis,
+                catalog,
+                vibe,
+                script=loaded_script,
+                brief=video_brief,
+                subject=subject,
             )
             ai_aspect = (
                 draft.script.recommended_aspect
                 if draft.script is not None
                 else None
             )
+            if ai_aspect in (
+                None,
+                AspectPreset.AUTO,
+            ) and video_brief.recommended_framing_strategy in (
+                FramingStrategy.NATIVE_WIDE,
+                FramingStrategy.DYNAMIC_EXPAND,
+            ):
+                ai_aspect = AspectPreset.NATIVE
             width, height, resolved_framing = resolve_output_spec(
                 aspect, framing, src_w, src_h, ai_aspect=ai_aspect
             )
@@ -806,7 +904,20 @@ def edit(
                 grade=grade,
                 sfx_audio_path=sfx_wav,
                 sfx_mix=parsed_sfx_mix,
+                enable_sfx_hits=sfx_hits,
+                enable_text_overlays=text_overlays,
+                hook_title_override=hook_title,
             )
+            if timeline.hit_events:
+                hit_wav = synthesize_hit_sfx_track(
+                    timeline.hit_events,
+                    timeline.audio_duration_ms,
+                    cache_dir / "hit_sfx.wav",
+                )
+                if hit_wav is not None:
+                    timeline = timeline.model_copy(
+                        update={"hit_sfx_path": str(hit_wav)}
+                    )
         except (
             OSError,
             ValidationError,
@@ -818,6 +929,10 @@ def edit(
             raise typer.Exit(code=2) from exc
 
         cache_dir.mkdir(parents=True, exist_ok=True)
+        brief_json_path = cache_dir / "video_brief.json"
+        brief_json_path.write_text(
+            video_brief.model_dump_json(indent=2) + "\n", encoding="utf-8"
+        )
         script_json_path: Path | None = None
         if timeline.script is not None:
             script_json_path = cache_dir / "script.json"

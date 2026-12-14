@@ -17,6 +17,7 @@ from cinecut.ai.prompts import (
     build_editing_prompt,
     build_script_prompt,
     build_song_recommendation_prompt,
+    build_video_brief_prompt,
 )
 from cinecut.schemas import (
     AudioAnalysis,
@@ -24,6 +25,7 @@ from cinecut.schemas import (
     EditTimelineDraft,
     ShotCatalog,
     SongRecommendationList,
+    VideoBrief,
 )
 
 _FALLBACK_MODELS: tuple[str, ...] = (
@@ -74,7 +76,7 @@ class GeminiBackend:
         return models
 
     def _build_contents(
-        self, prompt: str, catalog: ShotCatalog, *, max_shots: int = 48
+        self, prompt: str, catalog: ShotCatalog, *, max_shots: int = 64
     ) -> list[Any]:
         """Attach labeled 4x4 contact-sheet JPEG grids to prompt contents."""
         contents: list[Any] = [prompt]
@@ -135,15 +137,50 @@ class GeminiBackend:
                 f"Gemini returned invalid {schema_name} JSON: {exc}"
             ) from exc
 
+    def summarize_video(
+        self,
+        overview_sheet: bytes,
+        *,
+        duration_ms: int,
+        vibe: str,
+        source_title: str = "",
+        subject: str | None = None,
+    ) -> VideoBrief:
+        """Scout an uncropped overview grid to summarize the footage."""
+        prompt = build_video_brief_prompt(
+            duration_ms, vibe, source_title=source_title, subject=subject
+        )
+        contents: list[Any] = [
+            prompt,
+            "Uncropped overview filmstrip (tiles stamped with [MM:SS]):",
+            types.Part.from_bytes(data=overview_sheet, mime_type="image/jpeg"),
+        ]
+        result: VideoBrief = self._call_structured(
+            contents, VideoBrief, "VideoBrief"
+        )
+        return result
+
     def generate_script(
         self,
         audio: AudioAnalysis,
         catalog: ShotCatalog,
         vibe: str,
+        *,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditScript:
         """Write an `EditScript` storyboard via Gemini structured output."""
         contents = self._build_contents(
-            build_script_prompt(audio, catalog, vibe), catalog, max_shots=48
+            build_script_prompt(
+                audio,
+                catalog,
+                vibe,
+                candidate_limit=64,
+                brief=brief,
+                subject=subject,
+            ),
+            catalog,
+            max_shots=64,
         )
         result: EditScript = self._call_structured(
             contents, EditScript, "EditScript"
@@ -157,12 +194,22 @@ class GeminiBackend:
         vibe: str,
         *,
         script: EditScript | None = None,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditTimelineDraft:
         """Call Gemini structured output with transient 503/429 backoff."""
         contents = self._build_contents(
-            build_editing_prompt(audio, catalog, vibe, script=script),
+            build_editing_prompt(
+                audio,
+                catalog,
+                vibe,
+                script=script,
+                candidate_limit=64,
+                brief=brief,
+                subject=subject,
+            ),
             catalog,
-            max_shots=48,
+            max_shots=64,
         )
         result: EditTimelineDraft = self._call_structured(
             contents, EditTimelineDraft, "EditTimelineDraft"

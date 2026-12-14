@@ -30,6 +30,7 @@ from cinecut.schemas import (
     TimelineClip,
     TimelineClipDraft,
     TransitionType,
+    VideoBrief,
     export_json_schemas,
     resolve_dimensions,
     resolve_output_spec,
@@ -245,7 +246,7 @@ def test_edit_timeline_and_draft_validation() -> None:
 
 def test_export_json_schemas(tmp_path: Path) -> None:
     exported = export_json_schemas(tmp_path)
-    assert len(exported) == 8
+    assert len(exported) == 9
     for path in exported:
         assert path.exists()
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -314,6 +315,7 @@ def test_resolve_dimensions_and_v02_schemas() -> None:
     assert t.t_schema(client._api_client, SongRecommendationList) is not None
     assert t.t_schema(client._api_client, EditScript) is not None
     assert t.t_schema(client._api_client, EditTimelineDraft) is not None
+    assert t.t_schema(client._api_client, VideoBrief) is not None
     beat = ScriptBeat(
         beat_index=1,
         section=SectionLabel.BUILDUP,

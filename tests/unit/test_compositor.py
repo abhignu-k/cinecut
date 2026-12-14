@@ -17,6 +17,9 @@ from cinecut.schemas import (
     GradePreset,
     NarrativeRole,
     RationalFPS,
+    TextOverlay,
+    TextOverlayPosition,
+    TextOverlayStyle,
     TimelineClip,
     TransitionType,
 )
@@ -214,3 +217,71 @@ def test_filtergraph_aspects_grades_and_selective_sfx(tmp_path: Path) -> None:
     )
     script_pan = build_filter_complex_script(tl_pan)
     assert "min(1\\,t/1.0000)" in script_pan
+
+
+def test_filtergraph_dynamic_aspect_expand_and_text_overlays(
+    tmp_path: Path,
+) -> None:
+    hit_wav = tmp_path / "hits.wav"
+    hit_wav.write_bytes(b"RIFF")
+    tl = EditTimeline(
+        source_video_path=str(tmp_path / "raw.mp4"),
+        render_video_path=str(tmp_path / "proxy.mp4"),
+        audio_path=str(tmp_path / "audio.wav"),
+        target_fps=RationalFPS(num=30, den=1),
+        width=1920,
+        height=1080,
+        framing=FramingMode.CROP,
+        hit_sfx_path=str(hit_wav),
+        text_overlays=[
+            TextOverlay(
+                text="MBAPPE 90+2'",
+                dst_start_ms=100,
+                dst_end_ms=1200,
+                style=TextOverlayStyle.HOOK,
+                position=TextOverlayPosition.UPPER,
+            )
+        ],
+        audio_start_ms=0,
+        audio_duration_ms=3000,
+        clips=[
+            TimelineClip(
+                shot_id="s1",
+                src_start_ms=0,
+                src_end_ms=1000,
+                dst_start_ms=0,
+                dst_end_ms=1000,
+                framing=FramingMode.VERTICAL_STRIP,
+            ),
+            TimelineClip(
+                shot_id="s2",
+                src_start_ms=1000,
+                src_end_ms=2000,
+                dst_start_ms=1000,
+                dst_end_ms=2000,
+                framing=FramingMode.SCOPE_239,
+            ),
+            TimelineClip(
+                shot_id="s3",
+                src_start_ms=2000,
+                src_end_ms=3000,
+                dst_start_ms=2000,
+                dst_end_ms=3000,
+                framing=FramingMode.CROP,
+                effect=EffectType.ASPECT_EXPAND,
+            ),
+        ],
+    )
+    script = build_filter_complex_script(tl)
+    assert "scale=608:1080:flags=lanczos" in script
+    assert "pad=1920:1080:(ow-iw)/2:0:black" in script
+    assert "scale=1920:802:flags=lanczos" in script
+    assert "color=c=black:s=656x1080" in script
+    assert "drawtext=text='MBAPPE 90+2\\''" in script
+    assert (
+        "[amusic][ahits]amix=inputs=2:duration=first:normalize=0[aout]"
+        in script
+    )
+
+    cmd = render_timeline(tl, tmp_path / "dk.mp4", dry_run=True)
+    assert str(hit_wav) in cmd

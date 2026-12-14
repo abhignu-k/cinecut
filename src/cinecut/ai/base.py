@@ -10,6 +10,7 @@ from cinecut.schemas import (
     EditTimelineDraft,
     ShotCatalog,
     SongRecommendationList,
+    VideoBrief,
 )
 
 
@@ -20,11 +21,25 @@ class AIBackendError(RuntimeError):
 class AIBackend(Protocol):
     """Pluggable AI director backend interface."""
 
+    def summarize_video(
+        self,
+        overview_sheet: bytes,
+        *,
+        duration_ms: int,
+        vibe: str,
+        source_title: str = "",
+        subject: str | None = None,
+    ) -> VideoBrief:
+        """Scout an uncropped overview grid to summarize the footage."""
+
     def generate_script(
         self,
         audio: AudioAnalysis,
         catalog: ShotCatalog,
         vibe: str,
+        *,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditScript:
         """Write a narrative `EditScript` storyboard for the video & audio."""
 
@@ -35,6 +50,8 @@ class AIBackend(Protocol):
         vibe: str,
         *,
         script: EditScript | None = None,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditTimelineDraft:
         """Generate an `EditTimelineDraft` matching audio, shots, and vibe."""
 

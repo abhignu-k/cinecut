@@ -3,8 +3,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cinecut.schemas import RationalFPS
-from cinecut.vision import index_video_shots
+from cinecut.ai.mock import MockBackend
+from cinecut.schemas import RationalFPS, VideoBrief, VideoFocusWindow
+from cinecut.vision import build_overview_sheet, index_video_shots, scout_video
 from cinecut.vision.detector import normalize_shot_spans
 from cinecut.vision.scoring import detect_active_crop_rect
 
@@ -125,3 +126,45 @@ def test_analyze_shot_tracks_moving_subject_pan(tmp_path: Path) -> None:
     assert first.crop_x_start is not None
     assert first.crop_x_end is not None
     assert first.crop_x_end - first.crop_x_start >= 0.25
+
+
+def test_scout_overview_sheet_and_focus_window_scoping(tmp_path: Path) -> None:
+    fourcc = cv2.VideoWriter.fourcc(*"mp4v")
+    vid = tmp_path / "scout.mp4"
+    writer = cv2.VideoWriter(str(vid), fourcc, 30.0, (320, 180))
+    for i in range(60):
+        color = (20, 200, 40) if i < 30 else (200, 40, 20)
+        frame = np.full((180, 320, 3), color, dtype=np.uint8)
+        writer.write(frame)
+    writer.release()
+
+    sheet_path, jpeg_bytes = build_overview_sheet(
+        vid, RationalFPS(num=30, den=1), 2000, tmp_path / "overview.jpg"
+    )
+    assert sheet_path.exists()
+    assert len(jpeg_bytes) > 500
+
+    backend = MockBackend()
+    cache = tmp_path / "scout_cache"
+    brief = scout_video(
+        vid,
+        RationalFPS(num=30, den=1),
+        2000,
+        cache,
+        backend,
+        vibe="football reel",
+        source_title="Real Madrid vs PSG Full Match",
+        subject="Mbappe",
+    )
+    assert isinstance(brief, VideoBrief)
+    assert brief.matches_intent is False
+
+    scoped = index_video_shots(
+        vid,
+        RationalFPS(num=30, den=1),
+        cache,
+        focus_windows=[
+            VideoFocusWindow(start_ms=0, end_ms=1000, reason="goal")
+        ],
+    )
+    assert len(scoped.shots) >= 1

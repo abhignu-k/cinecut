@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "FramingStrategy": {
+      "description": "High-level framing plan recommended by whole-video scouting.",
+      "enum": [
+        "vertical_crop",
+        "native_wide",
+        "dynamic_expand",
+        "blur_backdrop"
+      ],
+      "title": "FramingStrategy",
+      "type": "string"
+    },
+    "VideoFocusWindow": {
+      "description": "Relevant source interval worth dissecting into shots.",
+      "properties": {
+        "end_ms": {
+          "minimum": 1,
+          "title": "End Ms",
+          "type": "integer"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "start_ms": {
+          "minimum": 0,
+          "title": "Start Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ms",
+        "end_ms",
+        "reason"
+      ],
+      "title": "VideoFocusWindow",
+      "type": "object"
+    }
+  },
+  "description": "Pre-dissection summary built from an uncropped overview strip.",
+  "properties": {
+    "casting_rules": {
+      "default": "",
+      "title": "Casting Rules",
+      "type": "string"
+    },
+    "detected_subjects": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Detected Subjects",
+      "type": "array"
+    },
+    "duration_ms": {
+      "minimum": 1,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "focus_windows": {
+      "items": {
+        "$ref": "#/$defs/VideoFocusWindow"
+      },
+      "title": "Focus Windows",
+      "type": "array"
+    },
+    "matches_intent": {
+      "default": true,
+      "title": "Matches Intent",
+      "type": "boolean"
+    },
+    "mismatch_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mismatch Reason"
+    },
+    "recommended_framing_strategy": {
+      "$ref": "#/$defs/FramingStrategy",
+      "default": "dynamic_expand"
+    },
+    "source_title": {
+      "default": "",
+      "title": "Source Title",
+      "type": "string"
+    },
+    "summary": {
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "duration_ms",
+    "summary"
+  ],
+  "title": "VideoBrief",
+  "type": "object"
+}

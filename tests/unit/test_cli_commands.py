@@ -396,3 +396,66 @@ def test_composable_analyze_plan_render_dry_run(tmp_path: Path) -> None:
         ],
     )
     assert res_ext_script.exit_code == 0, res_ext_script.output
+
+    # Verify early abort when source metadata conflicts with --subject.
+    meta_dir = cache_dir / "meta_test"
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    mismatch_vid = meta_dir / "video.mp4"
+    mismatch_vid.write_bytes(video.read_bytes())
+    (meta_dir / "source_meta.json").write_text(
+        json.dumps({"title": "Real Madrid vs PSG Full Match Recap"}),
+        encoding="utf-8",
+    )
+    aborted = runner.invoke(
+        app,
+        [
+            "edit",
+            "--video",
+            str(mismatch_vid),
+            "--audio",
+            str(audio),
+            "--vibe",
+            "mbappe highlights",
+            "--subject",
+            "Mbappe",
+            "--engine",
+            "mock",
+            "--duration",
+            "2.0",
+            "--cache-dir",
+            str(cache_dir),
+            "--dry-run-ffmpeg",
+        ],
+    )
+    assert aborted.exit_code == 1
+    assert "Video mismatch" in aborted.output
+
+    overridden = runner.invoke(
+        app,
+        [
+            "edit",
+            "--video",
+            str(mismatch_vid),
+            "--audio",
+            str(audio),
+            "--vibe",
+            "mbappe highlights",
+            "--subject",
+            "Mbappe",
+            "--allow-mismatch",
+            "--engine",
+            "mock",
+            "--duration",
+            "2.0",
+            "--cache-dir",
+            str(cache_dir),
+            "--out",
+            str(tmp_path / "ov.mp4"),
+            "--otio",
+            str(tmp_path / "ov.otio"),
+            "--dry-run-ffmpeg",
+            "--json",
+        ],
+    )
+    assert overridden.exit_code == 0, overridden.output
+    assert (cache_dir / "video_brief.json").exists()

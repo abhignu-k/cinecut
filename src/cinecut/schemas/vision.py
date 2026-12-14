@@ -2,9 +2,50 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 from pydantic import BaseModel, Field, model_validator
 
 from cinecut.schemas.timebase import RationalFPS
+
+
+class FramingStrategy(StrEnum):
+    """High-level framing plan recommended by whole-video scouting."""
+
+    VERTICAL_CROP = "vertical_crop"
+    NATIVE_WIDE = "native_wide"
+    DYNAMIC_EXPAND = "dynamic_expand"
+    BLUR_BACKDROP = "blur_backdrop"
+
+
+class VideoFocusWindow(BaseModel):
+    """Relevant source interval worth dissecting into shots."""
+
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=1)
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_window(self) -> VideoFocusWindow:
+        if self.end_ms <= self.start_ms:
+            raise ValueError("VideoFocusWindow end_ms must exceed start_ms.")
+        return self
+
+
+class VideoBrief(BaseModel):
+    """Pre-dissection summary built from an uncropped overview strip."""
+
+    source_title: str = ""
+    duration_ms: int = Field(ge=1)
+    summary: str = Field(min_length=1)
+    detected_subjects: list[str] = Field(default_factory=list)
+    matches_intent: bool = True
+    mismatch_reason: str | None = None
+    recommended_framing_strategy: FramingStrategy = (
+        FramingStrategy.DYNAMIC_EXPAND
+    )
+    focus_windows: list[VideoFocusWindow] = Field(default_factory=list)
+    casting_rules: str = ""
 
 
 class CropRect(BaseModel):

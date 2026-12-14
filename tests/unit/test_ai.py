@@ -12,7 +12,9 @@ from cinecut.ai.gemini import GeminiBackend
 from cinecut.ai.gemma import GemmaBackend
 from cinecut.ai.mock import MockBackend
 from cinecut.ai.prompts import (
+    _build_planning_payload,
     build_contact_sheets,
+    build_video_brief_prompt,
     select_representative_shots,
     stitch_keyframe_strip,
 )
@@ -386,3 +388,48 @@ def test_contact_sheets_and_mock_filters_low_quality(
         audio, cat, "football reel", script=out_script
     )
     assert two_pass_draft.script == out_script
+
+    # Ensure 1:1 thumbnail-to-candidate shot alignment and VideoBrief calls.
+    payload = _build_planning_payload(
+        audio, cat, "mbappe edit", candidate_limit=48, subject="Mbappe"
+    )
+    shots_val = payload["shots"]
+    assert isinstance(shots_val, list) and len(shots_val) <= 48
+    assert payload["subject_focus"] == "Mbappe"
+    assert "Mbappe" in build_video_brief_prompt(
+        10000, "football edit", source_title="test", subject="Mbappe"
+    )
+
+    mock_brief = MockBackend().summarize_video(
+        b"jpeg",
+        duration_ms=10000,
+        vibe="mbappe edit",
+        source_title="Kylian Mbappe Skills",
+        subject="Mbappe",
+    )
+    assert mock_brief.matches_intent is True
+
+    class BriefModels:
+        def generate_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(text=mock_brief.model_dump_json())
+
+    gem_brief = GeminiBackend(
+        client=SimpleNamespace(models=BriefModels())
+    ).summarize_video(
+        b"jpeg", duration_ms=10000, vibe="mbappe", subject="Mbappe"
+    )
+    assert gem_brief.matches_intent is True
+
+    gemma_brief = GemmaBackend(
+        client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    json={"message": {"content": mock_brief.model_dump_json()}},
+                )
+            )
+        )
+    ).summarize_video(
+        b"jpeg", duration_ms=10000, vibe="mbappe", subject="Mbappe"
+    )
+    assert gemma_brief.matches_intent is True

@@ -16,6 +16,7 @@ from cinecut.ingest.probe import IngestError, probe_media
 from cinecut.ingest.youtube import (
     MissingExtraError,
     is_url,
+    load_source_meta,
     resolve_media_source,
 )
 from cinecut.schemas import MediaInfo, RationalFPS
@@ -221,3 +222,69 @@ def test_youtube_url_detection_and_missing_extra(
     assert resolved == downloaded
     with pytest.raises(IngestError, match="No downloadable media"):
         resolve_media_source("ytsearch1:empty", tmp_path, kind="audio")
+
+
+def test_youtube_triage_prefers_subject_highlights_over_recap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    vid_file = tmp_path / "mbappe.mp4"
+    vid_file.write_bytes(b"mp4")
+    seen_targets: list[tuple[str, bool]] = []
+
+    class TriageYDL:
+        def __init__(self, opts: object) -> None:
+            self.opts = opts
+
+        def __enter__(self) -> "TriageYDL":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(
+            self, url: str, download: bool = True
+        ) -> dict[str, object]:
+            seen_targets.append((url, download))
+            if not download:
+                return {
+                    "entries": [
+                        {
+                            "title": (
+                                "Real Madrid vs PSG 3-1 Full Match Highlights"
+                            ),
+                            "duration": 843,
+                            "webpage_url": "https://youtube.com/watch?v=recap",
+                        },
+                        {
+                            "title": "Kylian Mbappe Crazy Skills & Goals 2026",
+                            "duration": 210,
+                            "webpage_url": "https://youtube.com/watch?v=comp",
+                        },
+                    ]
+                }
+            return {
+                "title": "Kylian Mbappe Crazy Skills & Goals 2026",
+                "duration": 210,
+                "webpage_url": url,
+                "requested_downloads": [{"filepath": str(vid_file)}],
+            }
+
+    fake_yt = MagicMock()
+    fake_yt.YoutubeDL = TriageYDL
+    monkeypatch.setitem(__import__("sys").modules, "yt_dlp", fake_yt)
+    out = resolve_media_source(
+        "ytsearch1:Kylian Mbappe highlights",
+        tmp_path,
+        kind="video",
+        subject="Kylian Mbappe",
+        vibe="explosive football highlights",
+    )
+    assert out == vid_file
+    assert seen_targets == [
+        ("ytsearch5:Kylian Mbappe highlights", False),
+        ("https://youtube.com/watch?v=comp", True),
+    ]
+    meta_files = list((tmp_path / "downloads").rglob("source_meta.json"))
+    assert len(meta_files) == 1
+    assert "Mbappe" in json.loads(meta_files[0].read_text())["title"]
+    assert load_source_meta(tmp_path / "missing.mp4") == {}

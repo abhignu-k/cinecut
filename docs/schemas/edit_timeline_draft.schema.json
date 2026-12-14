@@ -41,6 +41,13 @@
         "recommended_grade": {
           "$ref": "#/$defs/GradePreset",
           "default": "moody"
+        },
+        "text_overlays": {
+          "items": {
+            "$ref": "#/$defs/TextOverlay"
+          },
+          "title": "Text Overlays",
+          "type": "array"
         }
       },
       "required": [
@@ -52,12 +59,26 @@
       "type": "object"
     },
     "EffectType": {
-      "description": "Per-clip kinetic post-processing effects supported in v0.1.",
+      "description": "Per-clip kinetic post-processing effects.",
       "enum": [
         "none",
-        "zoom_punch"
+        "zoom_punch",
+        "aspect_expand"
       ],
       "title": "EffectType",
+      "type": "string"
+    },
+    "FramingMode": {
+      "description": "Target aspect framing strategy for source footage.",
+      "enum": [
+        "auto",
+        "blur",
+        "cinema",
+        "crop",
+        "vertical_strip",
+        "scope_239"
+      ],
+      "title": "FramingMode",
       "type": "string"
     },
     "GradePreset": {
@@ -155,6 +176,62 @@
       "title": "SectionLabel",
       "type": "string"
     },
+    "TextOverlay": {
+      "description": "Situational kinetic text callout anchored to destination timeline.",
+      "properties": {
+        "dst_end_ms": {
+          "minimum": 1,
+          "title": "Dst End Ms",
+          "type": "integer"
+        },
+        "dst_start_ms": {
+          "minimum": 0,
+          "title": "Dst Start Ms",
+          "type": "integer"
+        },
+        "position": {
+          "$ref": "#/$defs/TextOverlayPosition",
+          "default": "lower_third"
+        },
+        "style": {
+          "$ref": "#/$defs/TextOverlayStyle",
+          "default": "callout"
+        },
+        "text": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "dst_start_ms",
+        "dst_end_ms"
+      ],
+      "title": "TextOverlay",
+      "type": "object"
+    },
+    "TextOverlayPosition": {
+      "description": "Vertical placement preset for on-screen text overlays.",
+      "enum": [
+        "upper",
+        "center",
+        "lower_third"
+      ],
+      "title": "TextOverlayPosition",
+      "type": "string"
+    },
+    "TextOverlayStyle": {
+      "description": "Visual styling preset for situational on-screen words.",
+      "enum": [
+        "hook",
+        "callout",
+        "punch"
+      ],
+      "title": "TextOverlayStyle",
+      "type": "string"
+    },
     "TimelineClipDraft": {
       "description": "Relaxed clip proposal emitted by an AI backend prior to solver repair.",
       "properties": {
@@ -171,6 +248,17 @@
         "effect": {
           "$ref": "#/$defs/EffectType",
           "default": "none"
+        },
+        "framing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FramingMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "narrative_role": {
           "$ref": "#/$defs/NarrativeRole",
@@ -277,6 +365,13 @@
         }
       ],
       "default": null
+    },
+    "text_overlays": {
+      "items": {
+        "$ref": "#/$defs/TextOverlay"
+      },
+      "title": "Text Overlays",
+      "type": "array"
     }
   },
   "required": [

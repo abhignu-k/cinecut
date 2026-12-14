@@ -15,6 +15,7 @@ from cinecut.ai.prompts import (
     build_editing_prompt,
     build_script_prompt,
     build_song_recommendation_prompt,
+    build_video_brief_prompt,
 )
 from cinecut.schemas import (
     AudioAnalysis,
@@ -22,6 +23,7 @@ from cinecut.schemas import (
     EditTimelineDraft,
     ShotCatalog,
     SongRecommendationList,
+    VideoBrief,
 )
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -82,21 +84,32 @@ class GemmaBackend:
     def _chat_structured(
         self,
         prompt: str,
-        catalog: ShotCatalog,
+        catalog: ShotCatalog | None,
         schema_cls: Any,
         schema_name: str,
+        *,
+        extra_images: list[bytes] | None = None,
+        max_shots: int = 48,
     ) -> Any:
         """Query Ollama `/api/chat` with keyframes and bounded JSON repair."""
-        sheets = build_contact_sheets(catalog.shots, max_shots=32)
+        raw_images = (
+            list(extra_images)
+            if extra_images is not None
+            else (
+                build_contact_sheets(catalog.shots, max_shots=max_shots)
+                if catalog is not None
+                else []
+            )
+        )
         images_b64 = [
-            base64.b64encode(sheet).decode("ascii") for sheet in sheets
+            base64.b64encode(img).decode("ascii") for img in raw_images
         ]
 
         full_prompt = prompt
         if images_b64:
             full_prompt += (
-                "\nAttached images are labeled 4x4 keyframe contact sheets "
-                "(tiles stamped with shot_id)."
+                "\nAttached images are labeled contact sheets "
+                "(tiles stamped with shot_id or [MM:SS])."
             )
 
         messages: list[dict[str, object]] = [
@@ -157,18 +170,51 @@ class GemmaBackend:
             f"Gemma failed to produce valid JSON after retries: {last_err}"
         )
 
+    def summarize_video(
+        self,
+        overview_sheet: bytes,
+        *,
+        duration_ms: int,
+        vibe: str,
+        source_title: str = "",
+        subject: str | None = None,
+    ) -> VideoBrief:
+        """Scout an uncropped overview grid via local Ollama `/api/chat`."""
+        prompt = build_video_brief_prompt(
+            duration_ms, vibe, source_title=source_title, subject=subject
+        )
+        result: VideoBrief = self._chat_structured(
+            prompt,
+            None,
+            VideoBrief,
+            "VideoBrief",
+            extra_images=[overview_sheet],
+        )
+        return result
+
     def generate_script(
         self,
         audio: AudioAnalysis,
         catalog: ShotCatalog,
         vibe: str,
+        *,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditScript:
         """Write an `EditScript` storyboard via local Ollama `/api/chat`."""
         result: EditScript = self._chat_structured(
-            build_script_prompt(audio, catalog, vibe),
+            build_script_prompt(
+                audio,
+                catalog,
+                vibe,
+                candidate_limit=48,
+                brief=brief,
+                subject=subject,
+            ),
             catalog,
             EditScript,
             "EditScript",
+            max_shots=48,
         )
         return result
 
@@ -179,13 +225,24 @@ class GemmaBackend:
         vibe: str,
         *,
         script: EditScript | None = None,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditTimelineDraft:
         """Query local Ollama `/api/chat` with bounded JSON repair retries."""
         result: EditTimelineDraft = self._chat_structured(
-            build_editing_prompt(audio, catalog, vibe, script=script),
+            build_editing_prompt(
+                audio,
+                catalog,
+                vibe,
+                script=script,
+                candidate_limit=48,
+                brief=brief,
+                subject=subject,
+            ),
             catalog,
             EditTimelineDraft,
             "EditTimelineDraft",
+            max_shots=48,
         )
         if script is not None and result.script is None:
             result = result.model_copy(update={"script": script})

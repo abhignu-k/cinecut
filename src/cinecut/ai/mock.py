@@ -9,6 +9,8 @@ from cinecut.schemas import (
     EditScript,
     EditTimelineDraft,
     EffectType,
+    FramingMode,
+    FramingStrategy,
     GradePreset,
     NarrativeRole,
     ScriptBeat,
@@ -18,8 +20,13 @@ from cinecut.schemas import (
     SongRecommendation,
     SongRecommendationList,
     SongSection,
+    TextOverlay,
+    TextOverlayPosition,
+    TextOverlayStyle,
     TimelineClipDraft,
     TransitionType,
+    VideoBrief,
+    VideoFocusWindow,
 )
 
 
@@ -148,13 +155,68 @@ def _beat_goal(label: SectionLabel, vibe: str) -> tuple[str, str, str]:
 class MockBackend:
     """Deterministic beat- and energy-matched planner requiring no LLM."""
 
+    def summarize_video(
+        self,
+        overview_sheet: bytes,
+        *,
+        duration_ms: int,
+        vibe: str,
+        source_title: str = "",
+        subject: str | None = None,
+    ) -> VideoBrief:
+        """Return a deterministic `VideoBrief` covering full source span."""
+        del overview_sheet
+        low_title = source_title.lower()
+        mismatch = False
+        reason: str | None = None
+        if subject and source_title:
+            subj_tokens = [t for t in subject.lower().split() if len(t) >= 3]
+            if (
+                subj_tokens
+                and not any(t in low_title for t in subj_tokens)
+                and ("full match" in low_title or "vs" in low_title)
+            ):
+                mismatch = True
+                reason = (
+                    f"Source title '{source_title}' appears to cover a "
+                    f"match recap rather than focal subject '{subject}'."
+                )
+        return VideoBrief(
+            source_title=source_title,
+            duration_ms=max(1, duration_ms),
+            summary=(
+                f"Mock whole-video brief ({duration_ms}ms) scouted for "
+                f"vibe '{vibe}'."
+            ),
+            detected_subjects=[subject] if subject else ["primary_subject"],
+            matches_intent=not mismatch,
+            mismatch_reason=reason,
+            recommended_framing_strategy=FramingStrategy.DYNAMIC_EXPAND,
+            focus_windows=[
+                VideoFocusWindow(
+                    start_ms=0,
+                    end_ms=max(1, duration_ms),
+                    reason="Full source window selected by MockBackend.",
+                )
+            ],
+            casting_rules=(
+                f"Focus strictly on '{subject}' highlights and reactions."
+                if subject
+                else "Prefer clean high-motion action and closeup reactions."
+            ),
+        )
+
     def generate_script(
         self,
         audio: AudioAnalysis,
         catalog: ShotCatalog,
         vibe: str,
+        *,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditScript:
         """Build a deterministic multi-beat `EditScript` from song sections."""
+        del brief
         _, win_sections = shift_audio_to_window(audio)
         win_dur = audio.selected_window_end_ms - audio.selected_window_start_ms
         allow_sfx = catalog.has_audio and not _wants_pure_music(vibe)
@@ -190,11 +252,40 @@ class MockBackend:
                     ),
                 )
             )
+        overlays: list[TextOverlay] = []
+        label_word = subject or vibe.split()[0] if vibe.strip() else "EDIT"
+        if win_dur >= 1200:
+            overlays.append(
+                TextOverlay(
+                    text=label_word.upper()[:24],
+                    dst_start_ms=150,
+                    dst_end_ms=min(win_dur, 1850),
+                    style=TextOverlayStyle.HOOK,
+                    position=TextOverlayPosition.LOWER_THIRD,
+                )
+            )
+        drop_beat = next(
+            (b for b in beats if b.section == SectionLabel.DROP), None
+        )
+        if (
+            drop_beat is not None
+            and (drop_beat.dst_end_ms - drop_beat.dst_start_ms) >= 900
+        ):
+            overlays.append(
+                TextOverlay(
+                    text="CLIMAX",
+                    dst_start_ms=drop_beat.dst_start_ms,
+                    dst_end_ms=min(win_dur, drop_beat.dst_start_ms + 1100),
+                    style=TextOverlayStyle.PUNCH,
+                    position=TextOverlayPosition.UPPER,
+                )
+            )
         return EditScript(
             logline=f"Rhythm-driven narrative cut tailored for '{vibe}'.",
             arc_summary="Setup tension -> buildup play -> peak drop payoff.",
             recommended_aspect=_aspect_from_vibe(vibe, catalog),
             recommended_grade=_grade_from_vibe(vibe),
+            text_overlays=overlays,
             beats=beats,
         )
 
@@ -205,9 +296,13 @@ class MockBackend:
         vibe: str,
         *,
         script: EditScript | None = None,
+        brief: VideoBrief | None = None,
+        subject: str | None = None,
     ) -> EditTimelineDraft:
         """Pair song section energy with shot motion/sharpness on beats."""
-        active_script = script or self.generate_script(audio, catalog, vibe)
+        active_script = script or self.generate_script(
+            audio, catalog, vibe, brief=brief, subject=subject
+        )
         win_beats, win_sections = shift_audio_to_window(audio)
         win_dur = audio.selected_window_end_ms - audio.selected_window_start_ms
         max_shot_dur = max(s.end_ms - s.start_ms for s in catalog.shots)
@@ -268,10 +363,20 @@ class MockBackend:
                     if label == SectionLabel.DROP
                     else NarrativeRole.TENSION
                 )
-                effect = (
-                    EffectType.ZOOM_PUNCH
-                    if label == SectionLabel.DROP and idx % 2 == 0
-                    else EffectType.NONE
+                if label == SectionLabel.DROP and idx == 1:
+                    effect = EffectType.ASPECT_EXPAND
+                else:
+                    effect = (
+                        EffectType.ZOOM_PUNCH
+                        if label == SectionLabel.DROP and idx % 2 == 0
+                        else EffectType.NONE
+                    )
+                clip_framing = (
+                    FramingMode.VERTICAL_STRIP
+                    if label == SectionLabel.BUILDUP
+                    and active_script.recommended_aspect
+                    in (AspectPreset.NATIVE, AspectPreset.WIDE_16_9)
+                    else None
                 )
                 trans = (
                     TransitionType.FLASH
@@ -295,6 +400,13 @@ class MockBackend:
                     else NarrativeRole.RELEASE
                 )
                 effect = EffectType.NONE
+                clip_framing = (
+                    FramingMode.SCOPE_239
+                    if label == SectionLabel.INTRO
+                    and active_script.recommended_aspect
+                    in (AspectPreset.NATIVE, AspectPreset.WIDE_16_9)
+                    else None
+                )
                 trans = TransitionType.CUT
 
             prev_shot_id = shot.shot_id
@@ -326,6 +438,7 @@ class MockBackend:
                     dst_start_ms=dst_s,
                     dst_end_ms=dst_e,
                     speed=speed,
+                    framing=clip_framing,
                     transition=trans,
                     effect=effect,
                     narrative_role=role,
@@ -338,6 +451,7 @@ class MockBackend:
             clips=clips,
             recommended_grade=active_script.recommended_grade,
             recommended_sfx_mix=0.22 if any_sfx else 0.0,
+            text_overlays=list(active_script.text_overlays),
         )
 
     def recommend_songs(

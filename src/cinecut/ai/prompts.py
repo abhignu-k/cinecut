@@ -16,6 +16,7 @@ from cinecut.schemas import (
     EditScript,
     ShotCatalog,
     ShotMetadata,
+    VideoBrief,
 )
 
 
@@ -86,7 +87,7 @@ def _fit_tile(
 def build_contact_sheets(
     shots: list[ShotMetadata],
     *,
-    max_shots: int = 48,
+    max_shots: int = 64,
     cols: int = 4,
     rows: int = 4,
     tile_w: int = 320,
@@ -182,20 +183,65 @@ def stitch_keyframe_strip(keyframe_paths: list[str]) -> bytes | None:
     return bytes(buf.tobytes())
 
 
+def build_video_brief_prompt(
+    duration_ms: int,
+    vibe: str,
+    *,
+    source_title: str = "",
+    subject: str | None = None,
+) -> str:
+    """Build Stage-0 scout prompt summarizing an uncropped overview strip."""
+    context = {
+        "source_title": source_title or "unknown",
+        "duration_ms": duration_ms,
+        "vibe": vibe,
+        "requested_subject": subject or "",
+    }
+    return (
+        "You are an editorial producer scouting raw uncropped footage BEFORE "
+        "any cropping or shot slicing begins. Inspect the timestamped [MM:SS] "
+        "overview strip spanning the entire video.\n"
+        "1. Summarize concretely what is in this video (teams, players, "
+        "characters, match vs solo compilation, framing style).\n"
+        "2. List prominent visible entities in detected_subjects.\n"
+        "3. Set matches_intent=false and explain mismatch_reason clearly if a "
+        "requested_subject (or specific hero in vibe) is missing or heavily "
+        "sidelined by unrelated players/recap clutter (e.g., asking for "
+        "Mbappé highlights and getting a recap dominated by Benzema/subs).\n"
+        "4. Pick recommended_framing_strategy: 'vertical_crop' (tight reels), "
+        "'native_wide' (landscape plays needing full pitch/frame), "
+        "'dynamic_expand' (tight vertical_strip/scope_239 expanding to full "
+        "view on drops, Dark Knight style), or 'blur_backdrop'.\n"
+        "5. Provide focus_windows ([start_ms, end_ms, reason]) covering ONLY "
+        "valuable action windows (omit halftimes, benches, intros, outros), "
+        "and write strict casting_rules for the editor.\n"
+        "Context:\n" + json.dumps(context, indent=2)
+    )
+
+
 def _build_planning_payload(
-    audio: AudioAnalysis, catalog: ShotCatalog, vibe: str
+    audio: AudioAnalysis,
+    catalog: ShotCatalog,
+    vibe: str,
+    *,
+    candidate_limit: int = 64,
+    brief: VideoBrief | None = None,
+    subject: str | None = None,
 ) -> dict[str, object]:
-    """Assemble compact audio/shot context shared by script & edit prompts."""
+    """Assemble compact audio/shot context with 1:1 thumbnail coverage."""
     win_beats, win_sections = shift_audio_to_window(audio)
     win_dur = audio.selected_window_end_ms - audio.selected_window_start_ms
-    candidate_shots = select_representative_shots(catalog.shots, limit=80)
+    candidate_shots = select_representative_shots(
+        catalog.shots, limit=candidate_limit
+    )
     crop_aspect = (
         round(catalog.active_crop.w / float(catalog.active_crop.h), 2)
         if catalog.active_crop is not None
         else None
     )
-    return {
+    payload: dict[str, object] = {
         "vibe": vibe,
+        "subject_focus": subject or "",
         "window_duration_ms": win_dur,
         "min_clips_hint": max(4, win_dur // 3500),
         "bpm": round(audio.bpm, 1),
@@ -218,26 +264,50 @@ def _build_planning_payload(
             for s in candidate_shots
         ],
     }
+    if brief is not None:
+        payload["video_brief"] = {
+            "summary": brief.summary,
+            "detected_subjects": brief.detected_subjects,
+            "recommended_framing_strategy": (
+                brief.recommended_framing_strategy.value
+            ),
+            "casting_rules": brief.casting_rules,
+        }
+    return payload
 
 
 def build_script_prompt(
-    audio: AudioAnalysis, catalog: ShotCatalog, vibe: str
+    audio: AudioAnalysis,
+    catalog: ShotCatalog,
+    vibe: str,
+    *,
+    candidate_limit: int = 64,
+    brief: VideoBrief | None = None,
+    subject: str | None = None,
 ) -> str:
     """Build Stage-1 prompt asking the AI Scriptwriter for an `EditScript`."""
-    payload = _build_planning_payload(audio, catalog, vibe)
+    payload = _build_planning_payload(
+        audio,
+        catalog,
+        vibe,
+        candidate_limit=candidate_limit,
+        brief=brief,
+        subject=subject,
+    )
     return (
         "You are a film & reel scriptwriter planning an edit before cutting. "
-        "Inspect the labeled 4x4 contact sheets, musical sections, and vibe, "
-        "and produce an EditScript spanning [0, window_duration_ms] in 3-6 "
-        "contiguous ScriptBeat chapters (setup -> escalation -> payoff -> "
-        "release). For each beat give section, dst_start_ms, dst_end_ms, "
-        "story_goal referencing real subjects visible in the frames, "
-        "visual_direction, pacing_style ('hold', 'build', 'rapid', or "
-        "'hero_payoff'), preferred_tags ('closeup', 'high_motion', 'wide'), "
-        "and use_sfx. Pick recommended_aspect ('9:16' for reels/sports "
-        "action highlights or vertical footage; 'native' or '16:9' for wide "
-        "cinema/landscape compositions) and recommended_grade ('moody', "
-        "'warm', or 'crisp'). Context:\n" + json.dumps(payload, indent=2)
+        "Inspect the labeled 4x4 contact sheets (1:1 with shots[]), brief, "
+        "musical sections, and vibe/subject_focus. Obey casting_rules "
+        "strictly—reject off-subject players, benches, or subs. Produce "
+        "an EditScript spanning [0, window_duration_ms] in 3-6 contiguous "
+        "ScriptBeat chapters (setup -> escalation -> payoff -> release). "
+        "Include up to 3 short situational text_overlays (1-4 uppercase words: "
+        "style 'hook' intro, 'callout' clutch tag, or 'punch' drop word) ONLY "
+        "where they heighten impact. Pick recommended_aspect ('9:16', '16:9', "
+        "or 'native'—choose 'native' or '16:9' when planning Dark Knight IMAX "
+        "expansion from vertical_strip/scope_239 to full view on drops!) and "
+        "recommended_grade ('moody', 'warm', or 'crisp'). Context:\n"
+        + json.dumps(payload, indent=2)
     )
 
 
@@ -247,25 +317,33 @@ def build_editing_prompt(
     vibe: str,
     *,
     script: EditScript | None = None,
+    candidate_limit: int = 64,
+    brief: VideoBrief | None = None,
+    subject: str | None = None,
 ) -> str:
     """Build Director prompt with optional external or co-authored Script."""
-    payload = _build_planning_payload(audio, catalog, vibe)
+    payload = _build_planning_payload(
+        audio,
+        catalog,
+        vibe,
+        candidate_limit=candidate_limit,
+        brief=brief,
+        subject=subject,
+    )
     if script is not None:
         payload["director_script"] = script.model_dump(mode="json")
         script_instruction = (
             "A narrative EditScript is provided in director_script: follow "
             "each beat's story_goal, visual_direction, pacing_style, and "
-            "time span faithfully, setting script_beat_index on every clip. "
+            "text_overlays faithfully, putting script_beat_index on each clip. "
         )
     else:
         script_instruction = (
-            "TWO-STAGE REASONING IN ONE PASS: populate the `script` field "
-            "FIRST (logline, arc_summary, recommended_aspect, "
-            "recommended_grade, and 3-6 contiguous beats aligned to "
-            "sections[]), THEN cast `clips` to fulfill each beat (setting "
-            "script_beat_index on every clip). "
-            "Choose recommended_aspect ('9:16' for mobile sports/action reels; "
-            "'native' or '16:9' for wide cinema/landscape storytelling). "
+            "TWO-STAGE REASONING IN ONE PASS: populate `script` FIRST "
+            "(logline, arc_summary, recommended_aspect, recommended_grade, "
+            "optional 1-3 situational text_overlays, and 3-6 contiguous beats "
+            "aligned to sections[]), THEN cast `clips` to fulfill each beat "
+            "(setting script_beat_index on every clip). "
         )
     return (
         "You are a multi-genre cinematic director & editor (sports, film, "
@@ -274,17 +352,19 @@ def build_editing_prompt(
         "contiguously (clip[0] starts at 0 and the FINAL clip ends at "
         "window_duration_ms; emit enough clips >= min_clips_hint so no single "
         "clip exceeds 4 * shot duration or 8000ms). src_start_ms/src_end_ms "
-        "stay within each shot's [start_ms, end_ms]. Labeled 4x4 contact "
-        "sheets show keyframes across the video. Prefer 'closeup' (high "
-        "face_ratio), 'high_motion' action, and clean atmospheric shots; "
-        "NEVER pick 'low_quality' shots or high text_clutter overlays. Let "
-        "hero plays breathe (2.0s-6.5s complete action during buildup/payoff) "
-        "and contrast with tight beat-locked cuts (0.45s-1.2s) + zoom_punch/"
-        "flash on drops. Cut on beats_ms. Set recommended_grade ('moody', "
-        "'warm', or 'crisp'). If has_video_audio is false, set use_sfx=false "
-        "everywhere and recommended_sfx_mix=0.0. If true, set use_sfx=true "
-        "ONLY where natural audio elevates impact (0.15-0.35 mix). Context:\n"
-        + json.dumps(payload, indent=2)
+        "stay within each shot's [start_ms, end_ms]. EVERY shot in shots[] is "
+        "shown on the attached 4x4 contact sheets—ONLY cast shots matching "
+        "subject_focus and casting_rules (reject wrong players, "
+        "benches, or substitution clutter). Use per-clip `framing` ('crop', "
+        "'vertical_strip', 'scope_239', 'blur', 'cinema') + effect "
+        "'aspect_expand' on climax drops to create Dark Knight IMAX reveals "
+        "(narrow buildup -> full-screen payoff), alongside tight beat-locked "
+        "drop cuts (0.45s-1.0s), speed contrast (0.75x hero hold / 1.25x "
+        "surge), and zoom_punch/flash on drops. Emit 1-3 concise situational "
+        "text_overlays (any impactful beat, not only t=0). Cut on beats_ms. "
+        "Set recommended_grade ('moody', 'warm', or 'crisp') and safe "
+        "recommended_sfx_mix (0.0 if has_video_audio is false else 0.15-0.35). "
+        "Context:\n" + json.dumps(payload, indent=2)
     )
 
 
