@@ -84,7 +84,10 @@ def detect_shots(
     scene_manager.detect_scenes(video, show_progress=False)
     scene_list = scene_manager.get_scene_list()
 
-    duration_frames = int(video.duration.frame_num)
+    duration_tc = video.duration
+    duration_frames = (
+        int(duration_tc.frame_num) if duration_tc is not None else 0
+    )
     if duration_frames <= 0:
         raise RuntimeError(f"Video has zero frames: {video_path}")
     total_ms = max(1, video_fps.frame_to_ms(duration_frames))
