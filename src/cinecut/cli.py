@@ -77,13 +77,28 @@ def _build_backend(
     local_url: str,
     local_model: str,
     gemini_model: str,
+    *,
+    allow_remote_gemma: bool = False,
 ) -> AIBackend:
     """Instantiate the requested AI backend."""
     if engine == EngineType.MOCK:
         return MockBackend()
     if engine == EngineType.GEMMA:
-        return GemmaBackend(local_url=local_url, model=local_model)
+        return GemmaBackend(
+            local_url=local_url,
+            model=local_model,
+            allow_remote=allow_remote_gemma,
+        )
     return GeminiBackend(model=gemini_model)
+
+
+_AllowRemoteGemmaOpt = Annotated[
+    bool,
+    typer.Option(
+        "--allow-remote-gemma",
+        help="Allow HTTPS remote Ollama tunnel URLs (e.g. Colab).",
+    ),
+]
 
 
 def _parse_sfx_mix(raw_value: str) -> float | Literal["auto"]:
@@ -169,12 +184,13 @@ def doctor(
     local_url: Annotated[
         str, typer.Option("--local-url", help="Local Ollama/llama.cpp URL.")
     ] = "http://127.0.0.1:11434",
+    allow_remote_gemma: _AllowRemoteGemmaOpt = False,
     json_out: Annotated[
         bool, typer.Option("--json", help="Emit JSON output.")
     ] = False,
 ) -> None:
     """Check system binaries, optional extras, and AI backend readiness."""
-    checks = run_doctor(local_url=local_url)
+    checks = run_doctor(local_url=local_url, allow_remote=allow_remote_gemma)
     if json_out:
         typer.echo(
             json.dumps({"checks": [asdict(c) for c in checks]}, indent=2)
@@ -290,6 +306,7 @@ def recommend(
         str, typer.Option("--local-url")
     ] = "http://127.0.0.1:11434",
     local_model: Annotated[str, typer.Option("--local-model")] = "gemma4:e4b",
+    allow_remote_gemma: _AllowRemoteGemmaOpt = False,
     cache_dir: Annotated[Path, typer.Option("--cache-dir")] = Path(
         ".cinecut_cache"
     ),
@@ -317,7 +334,13 @@ def recommend(
         raise typer.Exit(code=1) from exc
 
     try:
-        backend = _build_backend(engine, local_url, local_model, gemini_model)
+        backend = _build_backend(
+            engine,
+            local_url,
+            local_model,
+            gemini_model,
+            allow_remote_gemma=allow_remote_gemma,
+        )
         rec_list = backend.recommend_songs(catalog, vibe, count=count)
     except AIBackendError as exc:
         typer.echo(f"Recommendation error: {exc}", err=True)
@@ -366,6 +389,7 @@ def script(
         str, typer.Option("--local-url")
     ] = "http://127.0.0.1:11434",
     local_model: Annotated[str, typer.Option("--local-model")] = "gemma4:e4b",
+    allow_remote_gemma: _AllowRemoteGemmaOpt = False,
     json_out: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Write a narrative EditScript storyboard before directing cuts."""
@@ -400,7 +424,13 @@ def script(
         raise typer.Exit(code=1) from exc
 
     try:
-        backend = _build_backend(engine, local_url, local_model, gemini_model)
+        backend = _build_backend(
+            engine,
+            local_url,
+            local_model,
+            gemini_model,
+            allow_remote_gemma=allow_remote_gemma,
+        )
         edit_script = backend.generate_script(audio_analysis, catalog, vibe)
     except AIBackendError as exc:
         typer.echo(f"Script error: {exc}", err=True)
@@ -443,6 +473,7 @@ def plan(
         str, typer.Option("--local-url")
     ] = "http://127.0.0.1:11434",
     local_model: Annotated[str, typer.Option("--local-model")] = "gemma4:e4b",
+    allow_remote_gemma: _AllowRemoteGemmaOpt = False,
     script_in: Annotated[
         Path | None,
         typer.Option("--script", help="Optional EditScript JSON to follow."),
@@ -482,7 +513,13 @@ def plan(
         raise typer.Exit(code=1) from exc
 
     try:
-        backend = _build_backend(engine, local_url, local_model, gemini_model)
+        backend = _build_backend(
+            engine,
+            local_url,
+            local_model,
+            gemini_model,
+            allow_remote_gemma=allow_remote_gemma,
+        )
         loaded_script = _load_or_build_script(
             backend,
             audio_analysis,
@@ -615,6 +652,7 @@ def edit(
         str, typer.Option("--local-url")
     ] = "http://127.0.0.1:11434",
     local_model: Annotated[str, typer.Option("--local-model")] = "gemma4:e4b",
+    allow_remote_gemma: _AllowRemoteGemmaOpt = False,
     script_in: Annotated[
         Path | None,
         typer.Option("--script", help="Optional EditScript JSON to follow."),
@@ -726,7 +764,11 @@ def edit(
                 description=f"Planning edit ({engine.value})...",
             )
             backend = _build_backend(
-                engine, local_url, local_model, gemini_model
+                engine,
+                local_url,
+                local_model,
+                gemini_model,
+                allow_remote_gemma=allow_remote_gemma,
             )
             loaded_script = _load_or_build_script(
                 backend,

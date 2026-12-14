@@ -2,6 +2,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import httpx
+import pytest
 from typer.testing import CliRunner
 
 from cinecut.cli import app
@@ -9,7 +11,7 @@ from cinecut.cli import app
 runner = CliRunner()
 
 
-def test_doctor_command_json() -> None:
+def test_doctor_command_json(monkeypatch: pytest.MonkeyPatch) -> None:
     result = runner.invoke(app, ["doctor", "--json"])
     assert result.exit_code == 0
     payload = json.loads(result.output)
@@ -19,6 +21,60 @@ def test_doctor_command_json() -> None:
     human = runner.invoke(app, ["doctor"])
     assert human.exit_code == 0
     assert "cinecut doctor" in human.output
+
+    blocked = runner.invoke(
+        app,
+        ["doctor", "--local-url", "https://demo.trycloudflare.com", "--json"],
+    )
+    assert blocked.exit_code == 0
+    blocked_gemma = next(
+        c
+        for c in json.loads(blocked.output)["checks"]
+        if c["name"] == "local_gemma"
+    )
+    assert blocked_gemma["ok"] is False
+    assert "--allow-remote-gemma" in blocked_gemma["detail"]
+
+    monkeypatch.setattr(
+        httpx.Client,
+        "get",
+        lambda self, url: httpx.Response(
+            200, json={"models": [{"name": "gemma4:12b"}]}
+        ),
+    )
+    allowed = runner.invoke(
+        app,
+        [
+            "doctor",
+            "--local-url",
+            "https://demo.trycloudflare.com",
+            "--allow-remote-gemma",
+            "--json",
+        ],
+    )
+    assert allowed.exit_code == 0
+    allowed_gemma = next(
+        c
+        for c in json.loads(allowed.output)["checks"]
+        if c["name"] == "local_gemma"
+    )
+    assert allowed_gemma["ok"] is True
+    assert "models=gemma4:12b" in allowed_gemma["detail"]
+
+    repo_root = Path(__file__).resolve().parents[2]
+    nb_path = repo_root / "notebooks" / "cinecut_colab.ipynb"
+    assert nb_path.exists()
+    nb_raw = nb_path.read_text(encoding="utf-8")
+    nb = json.loads(nb_raw)
+    assert nb["nbformat"] == 4
+    assert "OLLAMA_MODELS" in nb_raw
+    assert "gemma4:12b" in nb_raw
+    assert "gemma4:26b" in nb_raw
+    assert "gemma4:31b" in nb_raw
+    assert "--allow-remote-gemma" in nb_raw
+    assert (
+        repo_root / ".agents" / "skills" / "cinecut-colab" / "SKILL.md"
+    ).exists()
 
 
 def test_edit_missing_file_returns_nonzero(tmp_path: Path) -> None:

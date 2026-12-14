@@ -27,20 +27,33 @@ from cinecut.schemas import (
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
-def _validate_local_url(url: str) -> str:
-    """Enforce strictly loopback URLs under `--engine gemma`."""
+def validate_gemma_url(url: str, *, allow_remote: bool = False) -> str:
+    """Enforce loopback URLs by default or opt-in HTTPS remote tunnels."""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or host not in _LOCAL_HOSTS:
+    if host in _LOCAL_HOSTS:
+        if parsed.scheme not in ("http", "https"):
+            raise AIBackendError(
+                f"Refusing invalid URL scheme under --engine gemma: {url!r}. "
+                "Use http:// or https:// on localhost."
+            )
+        return url.rstrip("/")
+    if not allow_remote:
         raise AIBackendError(
             f"Refusing non-local URL under --engine gemma: {url!r}. "
-            "Use localhost, 127.0.0.1, or ::1."
+            "Use localhost, 127.0.0.1, ::1, or pass --allow-remote-gemma "
+            "for HTTPS tunnels."
         )
+    if parsed.scheme != "https" or not host:
+        raise AIBackendError(f"Remote Gemma URL must use https://: {url!r}.")
     return url.rstrip("/")
 
 
+_validate_local_url = validate_gemma_url
+
+
 class GemmaBackend:
-    """100% offline local multimodal backend via Ollama `/api/chat`."""
+    """100% offline local or opt-in HTTPS tunnel Gemma backend."""
 
     def __init__(
         self,
@@ -48,15 +61,22 @@ class GemmaBackend:
         model: str = "gemma4:e4b",
         client: httpx.Client | None = None,
         max_retries: int = 2,
+        allow_remote: bool = False,
+        timeout: float = 240.0,
+        num_ctx: int = 16384,
     ) -> None:
-        """Initialize GemmaBackend with strict local-only URL validation."""
+        """Initialize GemmaBackend with URL guard and T4-safe context cap."""
         if max_retries < 0:
             raise ValueError("max_retries must be >= 0.")
-        self.base_url = _validate_local_url(local_url)
+        if num_ctx < 1024:
+            raise ValueError("num_ctx must be >= 1024.")
+        self.base_url = validate_gemma_url(local_url, allow_remote=allow_remote)
         self.model = model
         self.max_retries = max_retries
+        self.allow_remote = allow_remote
+        self.num_ctx = num_ctx
         self._client = client or httpx.Client(
-            timeout=120.0, trust_env=False, follow_redirects=False
+            timeout=timeout, trust_env=False, follow_redirects=False
         )
 
     def _chat_structured(
@@ -95,6 +115,7 @@ class GemmaBackend:
                 "messages": messages,
                 "stream": False,
                 "format": schema,
+                "options": {"num_ctx": self.num_ctx},
             }
             try:
                 resp = self._client.post(

@@ -185,6 +185,12 @@ def test_gemma_backend_enforces_local_url_and_repairs_json() -> None:
     with pytest.raises(AIBackendError, match="local"):
         GemmaBackend(local_url="https://api.openai.com")
 
+    with pytest.raises(AIBackendError, match="https://"):
+        GemmaBackend(
+            local_url="http://remote-tunnel.trycloudflare.com",
+            allow_remote=True,
+        )
+
     valid_json = json.dumps(
         {
             "clips": [
@@ -199,17 +205,26 @@ def test_gemma_backend_enforces_local_url_and_repairs_json() -> None:
         }
     )
     attempts = 0
+    seen_num_ctx: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
+        req_body = json.loads(request.content.decode("utf-8"))
+        seen_num_ctx.append(int(req_body["options"]["num_ctx"]))
         content = "{bad json" if attempts == 1 else valid_json
         return httpx.Response(200, json={"message": {"content": content}})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    backend = GemmaBackend(local_url="http://127.0.0.1:11434", client=client)
+    backend = GemmaBackend(
+        local_url="https://demo.trycloudflare.com/",
+        allow_remote=True,
+        client=client,
+    )
+    assert backend.base_url == "https://demo.trycloudflare.com"
     draft = backend.generate_draft(audio, catalog, "night drive")
     assert attempts == 2
+    assert seen_num_ctx == [16384, 16384]
     assert draft.clips[0].shot_id == "shot_0001"
 
 

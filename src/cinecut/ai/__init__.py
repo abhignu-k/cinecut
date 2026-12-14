@@ -2,7 +2,7 @@
 
 from cinecut.ai.base import AIBackend, AIBackendError
 from cinecut.ai.gemini import GeminiBackend
-from cinecut.ai.gemma import GemmaBackend
+from cinecut.ai.gemma import GemmaBackend, validate_gemma_url
 from cinecut.ai.mock import MockBackend
 
 __all__ = [
@@ -11,4 +11,5 @@ __all__ = [
     "GeminiBackend",
     "GemmaBackend",
     "MockBackend",
+    "validate_gemma_url",
 ]

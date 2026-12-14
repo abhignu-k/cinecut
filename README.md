@@ -102,21 +102,40 @@ cinecut edit \
 
 *(Defaults to `gemini-3.8-flash`; pass `--gemini-model gemini-4-hydrogen` or `gemini-4-argon` for flagship Gemini 4 reasoning.)*
 
-### 2. 100% Offline Local Mode (`--engine gemma` via Ollama)
+### 2. Offline / Zero-Quota Gemma 4 (`--engine gemma` Local or Google Colab GPU)
+
+Run locally via Ollama, or use [**`notebooks/cinecut_colab.ipynb`**](https://colab.research.google.com/github/abhignu-k/cinecut/blob/main/notebooks/cinecut_colab.ipynb) on a free/Pro Google Colab GPU with model weights persisted once in Google Drive (`MyDrive/cinecut/ollama_models`):
+
+| Colab GPU | VRAM | Recommended `--local-model` | Mode |
+| :--- | :--- | :--- | :--- |
+| **T4 (Free)** | 16 GB | `gemma4:12b` *(or `gemma4:e4b`)* | In-Colab or HTTPS tunnel |
+| **L4** | 24 GB | `gemma4:26b` *(MoE flagship)* | In-Colab or HTTPS tunnel |
+| **A100** | 40+ GB | `gemma4:31b` *(Dense flagship)* | In-Colab or HTTPS tunnel |
 
 ```bash
-ollama pull gemma4:e4b
+# Local Ollama (Apple Silicon / Linux / inside Colab)
+ollama pull gemma4:12b
 cinecut edit \
   --video race_highlights.mp4 \
   --audio track.wav \
   --vibe "aggressive night drive" \
   --engine gemma \
-  --local-model gemma4:e4b \
+  --local-model gemma4:12b \
   --out edit.mp4 \
   --otio edit.otio
-```
 
-*(You can also pass larger multimodal Gemma 4 variants such as `gemma4:12b` or `gemma4:26b` via `--local-model`.)*
+# From your MacBook via Colab HTTPS Cloudflare Quick Tunnel (Mode B)
+cinecut doctor --local-url "https://<slug>.trycloudflare.com" --allow-remote-gemma
+cinecut edit \
+  --video race_highlights.mp4 \
+  --audio track.wav \
+  --vibe "aggressive night drive" \
+  --engine gemma \
+  --local-model gemma4:12b \
+  --local-url "https://<slug>.trycloudflare.com" \
+  --allow-remote-gemma \
+  --videotoolbox
+```
 
 ### 3. Inspect FFmpeg Filtergraph Without Rendering
 
